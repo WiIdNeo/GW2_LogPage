@@ -36,7 +36,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 # ---------------- Einstellungen (hier anpassen) ----------------
-LOG_DIR = Path("~/arcdps.cbtlogs").expanduser()   # Elternordner, Unterordner = Bosse
+LOG_DIR = Path("/home/wildneo/.steam/debian-installation/steamapps/compatdata/1284210/pfx/drive_c/users/steamuser/Documents/Guild Wars 2/addons/arcdps/arcdps.cbtlogs").expanduser()   # Elternordner, Unterordner = Bosse
 MUSIC_DIR = Path("~/Music/raid").expanduser()     # Ordner mit Musikdateien
 PRE_ROLL = 10             # Sekunden, die der Link vor dem Pull startet
 FALLBACK_DURATION = 180   # Kampfdauer, falls sie nirgends lesbar ist

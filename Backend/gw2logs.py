@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS log(
   wm_cands TEXT, wm_attempts INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0,
   wm_queued INTEGER DEFAULT 0, wm_queued_at TEXT,   -- 0 nicht gemeldet | 1 in Wingman-Queue | 2 in Wingman-DB
   boss_key TEXT, success INTEGER, encounter_time TEXT, players_json TEXT,
-  process_failed INTEGER DEFAULT 0, retry INTEGER DEFAULT 0, yt_url TEXT, ei_output TEXT, created_at TEXT);
+  process_failed INTEGER DEFAULT 0, retry INTEGER DEFAULT 0, yt_url TEXT, ei_output TEXT, created_at TEXT,
+  players_missing INTEGER DEFAULT 0);       -- 1: dps.report-Metadaten ohne Spielerliste -> Log wird ohne Spielerzuordnung/Bewertung gezeigt
 CREATE TABLE IF NOT EXISTS log_player(
   file_hash TEXT, account TEXT, character TEXT, class TEXT,
   state TEXT,                               -- rated | absent
@@ -463,7 +464,7 @@ def ei_store(db, wl, f, rc, out, r, meta):
              attempts=f["attempts"] + 1, ei_output=out[-4000:], created_at=now(),
              dps_status=dps_status, wm_status=wm_status, retry=retry,
              boss_key=None, success=None, encounter_time=None, players_json=None,
-             wm_id=None, wm_url=None, process_failed=0, yt_url=None)
+             wm_id=None, wm_url=None, process_failed=0, yt_url=None, players_missing=0)
     if d["attempts"] >= MAX_ATTEMPTS:
         d["retry"] = 0
         if d["dps_status"] == "error":
@@ -471,6 +472,9 @@ def ei_store(db, wl, f, rc, out, r, meta):
     if meta:
         m = parse_meta(meta)
         had_players = bool(m["players"])
+        if not had_players:         # kaputte Metadaten: Log trotzdem behalten, nur ohne Spieler/Bewertung
+            d["players_missing"] = 1
+            log.warning("dps.report-Metadaten ohne Spieler (%s) - Log wird ohne Bewertung angezeigt", f["path"].name)
         # Datenschutz: nur Whitelist-Spieler speichern
         m["players"] = {k: v for k, v in (m["players"] or {}).items() if k in wl} or None
         d.update(boss_key=m["boss_key"], success=m["success"], encounter_time=m["when"],
@@ -660,6 +664,11 @@ def wingman_stage(db, cfg):
                          "AND dps_status IN ('ok','rejected')").fetchall()
     todo = {}
     for r in pending:
+        if r["players_missing"]:                       # nichts zu bewerten; Wingman-Link setzen, sobald importiert
+            if r["wm_id"]:
+                db.execute("UPDATE log SET wm_status='ok', wm_url=? WHERE file_hash=?",
+                           (f"{WM}/log/{r['wm_id']}", r["file_hash"]))
+            continue
         in_log = json.loads(r["players_json"]) if r["players_json"] else None
         for acc in wl:
             if in_log is not None and acc.casefold() not in in_log:
@@ -727,12 +736,14 @@ def players_stage(db, cfg, touched, force):
             log.error("Spielerdaten fuer %s fehlgeschlagen: %s", acc, e)
 
 
-def backfill_meta(db, cfg):
+def backfill_meta(db, cfg, recheck=False):
     """Holt dps.report-Metadaten fuer Logs nach, bei denen der Abruf frueher fehlschlug
-    (boss_key/players_json leer) - sonst taucht das Log nie auf der Website auf."""
+    (boss_key/players_json leer) - sonst taucht das Log nie auf der Website auf.
+    recheck=True: zusaetzlich alle Logs ohne Spielerdaten pruefen (einmalig fuer Altbestand, setzt players_missing)."""
     wl = {a.casefold() for a in cfg["whitelist"]}
     rows = db.execute("SELECT file_hash, dps_url FROM log WHERE dps_url IS NOT NULL "
-                      "AND (boss_key IS NULL OR encounter_time IS NULL)").fetchall()
+                      "AND (boss_key IS NULL OR encounter_time IS NULL "
+                      "OR (? AND players_json IS NULL AND players_missing=0))", (int(recheck),)).fetchall()
     if rows:
         log.info("Metadaten nachholen: %d Logs", len(rows))
     for r in rows:
@@ -745,10 +756,10 @@ def backfill_meta(db, cfg):
         if m["boss_key"] and not db.execute("SELECT 1 FROM boss WHERE key=?", (m["boss_key"],)).fetchone():
             db.execute("INSERT INTO boss(key,game_id,name,is_cm,enabled) VALUES(?,?,?,?,0)",
                        (m["boss_key"], m["game_id"], m["boss_name"], m["is_cm"]))
-        db.execute("UPDATE log SET boss_key=?, success=?, encounter_time=?, players_json=?, "
+        db.execute("UPDATE log SET boss_key=?, success=?, encounter_time=?, players_json=?, players_missing=?, "
                    "wm_status=CASE WHEN ? AND NOT ? THEN 'n/a' ELSE wm_status END WHERE file_hash=?",
                    (m["boss_key"], m["success"], m["when"], json.dumps(players) if players else None,
-                    int(had), int(bool(players)), r["file_hash"]))
+                    int(not had), int(had), int(bool(players)), r["file_hash"]))
         for p in (players or {}).values():
             db.execute("INSERT INTO character(name,account,class,last_seen) VALUES(?,?,?,?) "
                        "ON CONFLICT(name) DO UPDATE SET account=excluded.account, class=excluded.class, "
@@ -788,6 +799,8 @@ def main():
                     help="Logs mit wm_status=error/pending erneut bei Wingman anmelden und bewerten")
     ap.add_argument("--reset-db", action="store_true",
                     help="DB komplett neu erzeugen (loescht die bestehende DB!). Ohne Flag wird die DB nur erweitert.")
+    ap.add_argument("--recheck-meta", action="store_true",
+                    help="dps.report-Metadaten aller Logs ohne Spielerdaten neu holen (einmalig fuer alte Logs mit kaputten Metadaten)")
     ap.add_argument("--debug", action="store_true", help="rohe EI-Ausgabe anzeigen")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -806,13 +819,13 @@ def main():
     # Altlast: fruehere EI-Direktuploads zu Wingman wurden abgelehnt -> 'rejected'. Jetzt laeuft alles ueber den
     # dps.report-Link, daher diese Logs fuer den Link-Import freigeben.
     n = db.execute("UPDATE log SET wm_status='pending', wm_attempts=0, wm_queued=0 WHERE wm_status='rejected' "
-                   "AND dps_url IS NOT NULL AND boss_key IS NOT NULL AND players_json IS NOT NULL "
+                   "AND dps_url IS NOT NULL AND boss_key IS NOT NULL AND (players_json IS NOT NULL OR players_missing=1) "
                    "AND boss_key IN (SELECT key FROM boss WHERE enabled=1)").rowcount
     if n:
         log.info("%d zuvor abgelehnte Logs werden per dps.report-Link neu bei Wingman angemeldet", n)
     db.commit()
     if not a.dry_run:
-        backfill_meta(db, cfg)
+        backfill_meta(db, cfg, a.recheck_meta)
 
     if a.requeue_wingman:
         n = db.execute("UPDATE log SET wm_status='pending', wm_attempts=0, wm_queued=0, process_failed=0 "

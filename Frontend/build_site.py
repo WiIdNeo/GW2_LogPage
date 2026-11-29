@@ -101,6 +101,12 @@ def ilink(href, text):
     return f'<a href="{esc(href)}">{esc(text)}</a>'
 
 
+def no_players(l):
+    """True, wenn die dps.report-Metadaten keine Spieler lieferten (Log wird ohne Zuordnung/Bewertung gezeigt).
+    Spalte fehlt in alten DBs -> False."""
+    return "players_missing" in l.keys() and bool(l["players_missing"])
+
+
 def result_class(l):
     return {1: "result-ok", 0: "result-fail"}.get(l["success"], "")
 
@@ -144,9 +150,11 @@ def load(db):
     wl = {p["account"].casefold(): p for p in players}
     bosses = {r["key"]: r for r in db.execute("SELECT * FROM boss")}
 
+    has_pm = any(r[1] == "players_missing" for r in db.execute("PRAGMA table_info(log)"))
+    players_ok = "(l.players_json IS NOT NULL OR l.players_missing = 1)" if has_pm else "l.players_json IS NOT NULL"
     logs = db.execute(
         "SELECT l.*, b.name AS boss_name FROM log l JOIN boss b ON b.key = l.boss_key "
-        "WHERE l.process_failed = 0 AND b.enabled = 1 AND l.players_json IS NOT NULL "
+        f"WHERE l.process_failed = 0 AND b.enabled = 1 AND {players_ok} "
         "AND (l.dps_url IS NOT NULL OR l.wm_url IS NOT NULL) "
         "ORDER BY l.encounter_time DESC, l.created_at DESC").fetchall()
 
@@ -167,7 +175,7 @@ def load(db):
                 character=(lp["character"] if lp and lp["character"] else info.get("character")),
                 cls=(lp["class"] if lp and lp["class"] else info.get("class")),
                 grades=[lp[c.lower()] if lp and lp["state"] == "rated" else None for c in CATS]))
-        if plist:
+        if plist or no_players(l):          # ohne Spielerdaten: Log trotzdem listen, keinem Spieler zugeordnet
             entries.append((l, bosses[l["boss_key"]], sorted(plist, key=lambda p: p["account"].casefold())))
     return players, bosses, entries
 
@@ -227,7 +235,8 @@ def build_index(entries, players, reports=frozenset()):
                            + [f"player-{player_slug(p['account'])}" for p in plist] if x)
         links = links_html(link(l["dps_url"], "dps.report"), link(l["wm_url"], "Wingman"),
                            link(l["yt_url"], "YouTube"),
-                           ilink(report_href(l), "Bewertung") if l["file_hash"] in reports else "")
+                           ilink(report_href(l), "Bewertung") if l["file_hash"] in reports else "",
+                           '<span class="muted">keine Spielerdaten, nicht bewertet</span>' if no_players(l) else "")
         ok = {1: "✔", 0: "✘"}.get(l["success"], "?")
         rows.append(f'<tr class="{classes}"><td>{fmt_time(l["encounter_time"])}</td>'
                     f'<td>{esc(b["name"])}</td><td>{ok}</td><td>{links}</td></tr>')
@@ -785,6 +794,9 @@ def main():
     n_rep = 0
     evals = {}
     for l, b, plist in entries:                        # zuerst: nur erfolgreiche Reports duerfen verlinkt werden
+        if no_players(l):
+            reports.discard(l["file_hash"])            # keine Spieler -> keine Bewertung, kein Link
+            continue
         if l["file_hash"] not in reports:
             continue
         try:

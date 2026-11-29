@@ -6,7 +6,7 @@ Schritt 1 (optional): zufaellige Musik als Tonspur unter das Video legen
     -> erzeugt "2026-11-27 20-00-05_audio.mkv" (Video wird nicht neu kodiert)
 
 Schritt 2: Kapitel und Links pro Kampf berechnen
-    python3 raidtool.py links "2026-11-27 20-00-05_audio.mkv" --url https://youtu.be/VIDEOID \
+    python3 videotool.py links "2026-11-27 20-00-05_audio.mkv" --url https://youtu.be/VIDEOID \
         [--json-dir EI_JSON_ORDNER] [--db raids.sqlite]
     -> <video>.chapters.txt (fuer die YouTube-Beschreibung)
        <video>.links.json   (fuer die Website)

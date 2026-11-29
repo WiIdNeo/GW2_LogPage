@@ -114,6 +114,7 @@ def result_class(l):
 def page(title, body, scripts=False, nav=True, root=""):
     """root: Praefix fuer top-level-Dateien ('' fuer top-level-Seiten, '../' fuer Seiten in Unterordnern)."""
     navhtml = (f'<nav><a href="{root}index.html">Logs</a><a href="{root}players.html">Spieler</a>'
+               f'<a href= "{root}videos/videos.html">Videos</a>'
                f'<a href="{root}guides.html">Allgemeine Hilfen und Guides</a>'
                f'<a href="{root}features.html">Geplante Features</a>'
                f'<a href="{root}legal.html">Lizenz &amp; Rechtliches</a></nav>') if nav else ""

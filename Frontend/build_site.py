@@ -5,7 +5,7 @@ Seiten (Ordnerstruktur im Ausgabeordner):
   players.html                     Spielerliste
   spieler/player-<slug>.html       eine Seite pro Whitelist-Spieler (mit Verlaufs-Charts je Boss, siehe charts.py/charts.toml)
   bewertungen/report-<hash>.html   Bewertung eines Logs (alle Spieler, Auffaelligkeiten nach report_rules.toml)
-  (legal.html, features.html und guides.html werden NICHT erzeugt - nur verlinkt; liegen manuell top-level im Ausgabeordner)
+  (legal.html, features.html, guides.html, verwendung_website.html sowie videos/, raid_guide/, role_guides/ und build_guides/ werden NICHT erzeugt - nur verlinkt; liegen manuell im Ausgabeordner und muessen Kopf + <nav> von page() von Hand mitpflegen)
   style.css, filter.js             top-level, werden von allen Seiten genutzt
 Ordnernamen: PLAYER_DIR / REPORT_DIR. Seiten in Unterordnern verlinken top-level-Dateien mit root="../".
 
@@ -114,7 +114,7 @@ def result_class(l):
 def page(title, body, scripts=False, nav=True, root=""):
     """root: Praefix fuer top-level-Dateien ('' fuer top-level-Seiten, '../' fuer Seiten in Unterordnern)."""
     navhtml = (f'<nav><a href="{root}index.html">Logs</a><a href="{root}players.html">Spieler</a>'
-               f'<a href= "{root}videos/videos.html">Videos</a>'
+               f'<a href="{root}videos/videos.html">Videos</a>'
                f'<a href="{root}guides.html">Allgemeine Hilfen und Guides</a>'
                f'<a href="{root}features.html">Geplante Features</a>'
                f'<a href="{root}legal.html">Lizenz &amp; Rechtliches</a></nav>') if nav else ""
@@ -792,6 +792,7 @@ def main():
         old.unlink()                                   # entfernte Spieler/Logs (und Dateien aus der alten flachen Struktur) loeschen
     (out / "style.css").write_text(CSS, encoding="utf-8")
     (out / "filter.js").write_text(JS, encoding="utf-8")
+    wl = {p["account"].casefold(): p for p in players}
     n_rep = 0
     evals = {}
     for l, b, plist in entries:                        # zuerst: nur erfolgreiche Reports duerfen verlinkt werden
@@ -804,6 +805,15 @@ def main():
             slim = json.loads(db.execute("SELECT data FROM log_analysis WHERE file_hash=?",
                                          (l["file_hash"],)).fetchone()[0])
             ev = {e["account"].casefold(): e for e in report_engine.evaluate(slim, l["boss_key"], rules)}
+            # players_json wurde mit der Whitelist zum Verarbeitungszeitpunkt gefiltert - spaeter
+            # aufgenommene Spieler aus der Analyse nachtragen, damit Index-Filter, Report und Spielerseite
+            # dieselben Spieler kennen (sonst verlinkt die Spielerseite tote #p-Anker im Report).
+            known = {p["account"].casefold() for p in plist}
+            for cf, e in ev.items():
+                if cf in wl and cf not in known:
+                    plist.append(dict(account=wl[cf]["account"], character=e.get("character"),
+                                      cls=e.get("profession"), grades=[None] * len(CATS)))
+            plist.sort(key=lambda p: p["account"].casefold())
             (report_dir / report_name(l)).write_text(build_report(l, b, plist, slim, rules, ev), encoding="utf-8")
             evals[l["file_hash"]] = ev                 # fuer die Verlaufs-Charts der Spielerseiten
             n_rep += 1
